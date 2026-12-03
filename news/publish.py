@@ -13,6 +13,8 @@ import json
 import os
 import shutil
 import sys
+import unicodedata
+import urllib.parse
 
 from PIL import Image
 
@@ -66,7 +68,12 @@ def cmd_show(date):
     for d in days:
         folder = os.path.join(OUT, d)
         stories = sorted(f for f in os.listdir(folder) if f.startswith('story_'))
+        matome = sorted(f for f in os.listdir(folder) if unicodedata.normalize('NFC', f).startswith('まとめ_'))
         lines += ['## %s' % d, '']
+        if matome:                                 # 前の日のニュースを1枚にまとめたストーリー（2026年12月4日に追加）
+            lines += ['### きのうのまとめ（長押しで保存）', '']
+            lines += ['<img src="out/%s/%s" width="270">' % (d, urllib.parse.quote(m)) for m in matome]
+            lines += ['']
         if stories:
             lines += ['### ストーリー画像（長押しで保存）', '']
             lines += ['<img src="out/%s/%s" width="270">' % (d, s) for s in stories]
