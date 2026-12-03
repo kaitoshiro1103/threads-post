@@ -16,14 +16,18 @@ news.json の形（1件＝1ニュース。並び順＝大事な順）:
                 "出典": "コミックナタリー",
                 "url": "https://…",
                 "画像": "素材/daiya.jpg",    # このファイルからの相対パス
-                "権利": "©…"}]}
+                "権利": "©…",
+                "反応": "喜び",             # ランク「話題」だけ: 喜び／感動／驚き／笑い／賛否／不満／悲しみ
+                "なぜ話題": "…"}]}          # ランク「話題」だけ: 何がどう話題か（20字まで）
 
 ストーリーに入るのはランクAだけ・3枚まで・子ども向け（"子ども向け": true）は除く（2026年11月17日の本人の指示）。Threadsは全部出す。
 画面は開かない。フォントは fonts/ の しっぽり明朝（OFL）だけを使うので、クラウドでも同じ絵になる。
 """
 import argparse
+import datetime
 import json
 import os
+import re
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
@@ -35,6 +39,35 @@ PAD = 64
 RED = (252, 44, 68)                   # あらすじ画像と同じ赤
 STORY_MAX = 3
 STORY_RANKS = ('A',)
+
+EXCLUDE = re.compile(r'ガンダム|gundam', re.I)   # ガンダム系の作品は出さない（2026年12月4日の本人の指示）
+SAME_DAYS = 3                                    # この日数のうちに出した作品が、また入っていたら知らせる
+
+
+def excluded(item):
+    """出さない作品か（ガンダム系）"""
+    return bool(EXCLUDE.search(item.get('作品', '').replace('\n', '')))
+
+
+def key(name):
+    return re.sub(r'[\s　・:：!！?？「」『』【】]', '', name).lower()
+
+
+def recent(news_path, date):
+    """前の日から SAME_DAYS 日のあいだに出した作品 → [(日付, 札)]。news.json が out/日付/ にある前提"""
+    base = os.path.dirname(os.path.dirname(os.path.abspath(news_path)))
+    seen = {}
+    day = datetime.date.fromisoformat(date)
+    for k in range(1, SAME_DAYS + 1):
+        d = (day - datetime.timedelta(days=k)).isoformat()
+        try:
+            old = json.load(open(os.path.join(base, d, 'news.json'), encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        for i in old.get('ニュース', []):
+            seen.setdefault(key(i['作品']), []).append((d, i.get('札', '')))
+    return seen
+
 
 NO_HEAD = set('、。，．・：；？！゛゜ヽヾゝゞ々ー）〕］｝〉》」』】…‥ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ,.!?)]}％%')
 NO_TAIL = set('（〔［｛〈《「『【([{')
@@ -221,7 +254,10 @@ def main():
     p.add_argument('--out', required=True)
     a = p.parse_args()
     data = json.load(open(a.news, encoding='utf-8'))
-    items = data['ニュース']
+    for i in data['ニュース']:
+        if excluded(i):
+            print('外しました（ガンダム系は出さない）: %s' % i['作品'].replace('\n', ''))
+    items = [i for i in data['ニュース'] if not excluded(i)]
     y, m, dd = data['日付'].split('-')
     date_label = '%d/%d' % (int(m), int(dd))
     os.makedirs(a.out, exist_ok=True)
@@ -246,6 +282,14 @@ def main():
             f.write('━━ %d本目（%s・%d字・画像%s）━━\n%s\n\n' % (
                 n, post['ランク'], len(post['本文']), 'あり' if post['画像'] else 'なし', post['本文']))
     print('Threads: %d本（%s）' % (len(posts), os.path.join(a.out, 'threads.txt')))
+    seen = recent(a.news, data['日付'])
+    for i in items:
+        for d, tag in seen.get(key(i['作品']), []):
+            warn.append('%s: %sにも出しています（札「%s」）。同じ発表なら news.json から外す。違う知らせ（アニメ化→放送日など）ならこのままでよい'
+                        % (i['作品'].replace('\n', ''), d, tag))
+    for i in items:
+        if i.get('ランク') == '話題' and not (i.get('反応') and i.get('なぜ話題')):
+            warn.append('%s: 話題のニュースに「反応」と「なぜ話題」がありません' % i['作品'].replace('\n', ''))
     warn += ['%s: Threadsの本文が500字を超えています' % post['作品'] for post in posts if len(post['本文']) > 500]
     warn += ['%s: 問いかけがありません（Threadsは問いかけで終える）' % i['作品'].replace('\n', '') for i in items if not i.get('問いかけ')]
     warn += ['%s: ひとことがありません（Threadsは1人の声から始める）' % i['作品'].replace('\n', '') for i in items if not i.get('ひとこと')]
