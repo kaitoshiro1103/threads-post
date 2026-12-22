@@ -25,6 +25,7 @@ news.json の形（1件＝1ニュース。並び順＝大事な順）:
 """
 import argparse
 import datetime
+import difflib
 import json
 import os
 import re
@@ -67,6 +68,42 @@ def recent(news_path, date):
         for i in old.get('ニュース', []):
             seen.setdefault(key(i['作品']), []).append((d, i.get('札', '')))
     return seen
+
+
+TALK_TYPES = ('おすすめ募集', '思い出')           # 話しかけの型。2択は25本出して最高498だったのでやめた（2026年12月23日の本人の指示）
+TALK_DAYS = 30                                   # この日数のうちに出した問いは、くり返さない
+TALK_NEAR = 0.72                                 # 1行目がこれ以上似ていたら、同じ問いとみなす
+
+
+def recent_talks(news_path, date):
+    """前の日から TALK_DAYS 日のあいだに出した話しかけの1行目 → [(日付, 1行目)]"""
+    base = os.path.dirname(os.path.dirname(os.path.abspath(news_path)))
+    day, out = datetime.date.fromisoformat(date), []
+    for k in range(1, TALK_DAYS + 1):
+        d = (day - datetime.timedelta(days=k)).isoformat()
+        try:
+            old = json.load(open(os.path.join(base, d, 'news.json'), encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        out += [(d, t['本文'].strip().split('\n')[0]) for t in old.get('話しかけ', [])]
+    return out
+
+
+def talk_warnings(talks, old):
+    """話しかけの点検: 型・2択の聞き方・前の30日と同じ問い"""
+    warn = []
+    seen = list(old)
+    for t in talks:
+        first = t['本文'].strip().split('\n')[0]
+        if t.get('型') not in TALK_TYPES:
+            warn.append('話しかけの型が「%s」です（使うのは %s だけ）: %s' % (t.get('型'), '・'.join(TALK_TYPES), first))
+        if '派？' in t['本文'] or 'それとも' in t['本文']:
+            warn.append('話しかけが2択の聞き方です。作品名で答えられる聞き方に直す: %s' % first)
+        near = max(((difflib.SequenceMatcher(None, key(first), key(o)).ratio(), d, o) for d, o in seen), default=(0, '', ''))
+        if near[0] >= TALK_NEAR:
+            warn.append('話しかけが %s の問いと同じです。別の問いに直す: 「%s」←→「%s」' % (near[1], first, near[2]))
+        seen.append(('同じ日', first))
+    return warn
 
 
 NO_HEAD = set('、。，．・：；？！゛゜ヽヾゝゞ々ー）〕］｝〉》」』】…‥ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ,.!?)]}％%')
@@ -295,6 +332,7 @@ def main():
     warn += ['%s: ひとことがありません（Threadsは1人の声から始める）' % i['作品'].replace('\n', '') for i in items if not i.get('ひとこと')]
     if len(talks) < 2:
         warn.append('話しかけの投稿が%d本です（毎日2本）' % len(talks))
+    warn += talk_warnings(talks, recent_talks(a.news, data['日付']))
     for t in talks:
         if 'http' in t['本文'] or '#' in t['本文']:
             warn.append('話しかけにリンクか＃が入っています: %s' % t['本文'][:20])

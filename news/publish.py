@@ -26,6 +26,13 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 SLOTS = ['07:30', '12:15', '19:00', '21:00', '18:00', '08:30', '22:00', '17:00', '11:30', '13:30', '09:30', '15:00', '10:30']
 SUMMARY_SLOT = '22:30'
 TALK_SLOTS = ['12:30', '21:30']   # 「アニメ好きの1人」の話しかけ（昼休みと夜。ニュースの時刻とずらす）
+# 話しかけに、自分の返信として付けるDMM TVの案内（2026年12月23日の本人の指示）。本文には宣伝を入れない。
+# 固定投稿のリンクは35日で2回しか押されなかったので、ブログへ直接つなぐ。threads_talk＝話しかけから来た人を数える印
+# 数字は公式の申込ページで確かめたもの（11/18）。やめるときは 設定.json の「話しかけに案内」を false にする
+TALK_REPLY = '''新作アニメの見放題作品数が3年連続1位のDMM TV
+初めてなら14日間無料で、期間中にやめればお金はかかりません
+登録のやり方はここ(ad)
+https://manga31500.com/dmmtv-pro/?ref=threads_talk'''
 KEEP_DAYS = 14          # README に並べる日数
 
 
@@ -110,6 +117,8 @@ def cmd_reserve(date):
         if eid in have:
             continue
         entry = {'id': eid, 'time': '%s %s' % (date, slot), 'title': '%s: %s' % ('話しかけ' if p['作品'] == '話しかけ' else 'ニュース', p['作品'] if p['作品'] != '話しかけ' else p['本文'].split('\n')[0][:20]), 'text': p['本文']}
+        if p['作品'] == '話しかけ' and settings().get('話しかけに案内'):
+            entry['reply'] = TALK_REPLY
         if p.get('画像'):
             dst = 'images/%s.jpg' % eid
             im = Image.open(os.path.join(HERE, p['画像'])).convert('RGB')
