@@ -148,7 +148,7 @@ def row(d, item, y, draw=True):
 
 def build(data, icon=None):
     items = [i for i in data['ニュース'] if not i.get('子ども向け') and not excluded(i)]
-    main = [i for i in items if i.get('ランク') != '話題']
+    main = sorted((i for i in items if i.get('ランク') != '話題'), key=lambda i: bool(i.get('まとめだけ')))   # 知られた作品を先に
     xs = [i for i in items if i.get('ランク') == '話題'][:X_MAX]
     icon = icon or data.get('アイコン') or pick_icon(items)
     if icon not in ICONS:

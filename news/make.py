@@ -76,6 +76,8 @@ def recent(news_path, date):
 
 
 TALK_TYPES = ('おすすめ募集', '思い出')           # 話しかけの型。2択は25本出して最高498だったのでやめた（2026年12月23日の本人の指示）
+TALK_N = 4                                       # 1日の本数（2026年12月24日に2本→4本）
+SINGLE_MAX = 6                                   # ニュースを1本ずつ出すのは多くてこの本数。超えた分は「まとめ」だけ
 TALK_DAYS = 30                                   # この日数のうちに出した問いは、くり返さない
 TALK_NEAR = 0.72                                 # 1行目がこれ以上似ていたら、同じ問いとみなす
 
@@ -300,20 +302,24 @@ def main():
         if excluded(i):
             print('外しました（ガンダム系・子ども向けは出さない）: %s' % i['作品'].replace('\n', ''))
     items = [i for i in data['ニュース'] if not excluded(i)]
+    # "まとめだけ": true ＝知られていない作品など。1本の投稿・1枚のストーリーにはせず、夜の「まとめ」とまとめ画像にだけ載せる（12/24の本人の指示）
+    singles = [i for i in items if not i.get('まとめだけ')][:SINGLE_MAX]
+    items = singles + [i for i in items if not any(i is s for s in singles)]
     y, m, dd = data['日付'].split('-')
     date_label = '%d/%d' % (int(m), int(dd))
     os.makedirs(a.out, exist_ok=True)
 
-    picks = [i for i in items if i.get('ランク') in STORY_RANKS and not i.get('子ども向け')][:STORY_MAX]   # 子ども向けはストーリーに入れない（11/17の指示）
+    picks = [i for i in singles if i.get('ランク') in STORY_RANKS][:STORY_MAX]
     warn = []
     for n, item in enumerate(picks, 1):
         out = story(item, date_label, n, len(picks), os.path.join(a.out, 'story_%d.jpg' % n), warn)
         print('ストーリー %d/%d: %s（%s）' % (n, len(picks), item['作品'], out))
     if not picks:
-        print('ストーリー: 新作・続編のニュースが無いので、今日は作りません')
+        print('ストーリー: 1枚ずつ出す新作・続編のニュースが無いので、今日は作りません')
 
-    posts = [{'作品': i['作品'].replace('\n', ''), 'ランク': i.get('ランク'), '本文': threads_text(i), '画像': i.get('画像')} for i in items]
-    posts.append({'作品': 'まとめ', 'ランク': '-', '本文': summary_text(items, date_label), '画像': None})
+    posts = [{'作品': i['作品'].replace('\n', ''), 'ランク': i.get('ランク'), '本文': threads_text(i), '画像': i.get('画像')} for i in singles]
+    posts.append({'作品': 'まとめ', 'ランク': '-', '本文': summary_text(items, date_label), '画像': None, '件数': len(items)})
+    print('1本ずつ出すニュース %d件・まとめだけ %d件' % (len(singles), len(items) - len(singles)))
     talks = data.get('話しかけ', [])
     for t in talks:                                  # ニュースとは別の「アニメ好きの1人」の投稿（画像・リンクなし）
         posts.append({'作品': '話しかけ', 'ランク': t.get('型', '-'), '本文': t['本文'].strip(), '画像': None})
@@ -333,10 +339,10 @@ def main():
         if i.get('ランク') == '話題' and not (i.get('反応') and i.get('なぜ話題')):
             warn.append('%s: 話題のニュースに「反応」と「なぜ話題」がありません' % i['作品'].replace('\n', ''))
     warn += ['%s: Threadsの本文が500字を超えています' % post['作品'] for post in posts if len(post['本文']) > 500]
-    warn += ['%s: 問いかけがありません（Threadsは問いかけで終える）' % i['作品'].replace('\n', '') for i in items if not i.get('問いかけ')]
-    warn += ['%s: ひとことがありません（Threadsは1人の声から始める）' % i['作品'].replace('\n', '') for i in items if not i.get('ひとこと')]
-    if len(talks) < 2:
-        warn.append('話しかけの投稿が%d本です（毎日2本）' % len(talks))
+    warn += ['%s: 問いかけがありません（Threadsは問いかけで終える）' % i['作品'].replace('\n', '') for i in singles if not i.get('問いかけ')]
+    warn += ['%s: ひとことがありません（Threadsは1人の声から始める）' % i['作品'].replace('\n', '') for i in singles if not i.get('ひとこと')]
+    if len(talks) != TALK_N:
+        warn.append('話しかけの投稿が%d本です（毎日%d本）' % (len(talks), TALK_N))
     warn += talk_warnings(talks, recent_talks(a.news, data['日付']))
     for t in talks:
         if 'http' in t['本文'] or '#' in t['本文']:
