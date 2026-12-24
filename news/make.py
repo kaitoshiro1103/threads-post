@@ -42,12 +42,17 @@ STORY_MAX = 3
 STORY_RANKS = ('A',)
 
 EXCLUDE = re.compile(r'ガンダム|gundam', re.I)   # ガンダム系の作品は出さない（2026年12月4日の本人の指示）
+# 子ども・家族向けの作品は出さない（2026年12月24日の本人の指摘「ぷいぷいモルカー…私が相手にしたい対象者が違います」）。
+# 相手は、夜のアニメや話題作を見る大人で、見放題サービスに入ってくれそうな人。ちいかわ・コナン・ジブリは大人も多く見るので外さない
+KIDS = re.compile(r'モルカー|ポケモン|ポケットモンスター|クレヨンしんちゃん|デジモン|プリキュア|アイプリ|プリパラ|しまじろう|アンパンマン|'
+                  r'ドラえもん|すみっコぐらし|おでかけ子ザメ|シンカリオン|妖怪ウォッチ|ココメロン|パウ・パトロール|たまごっち|サンリオ')
 SAME_DAYS = 3                                    # この日数のうちに出した作品が、また入っていたら知らせる
 
 
 def excluded(item):
-    """出さない作品か（ガンダム系）"""
-    return bool(EXCLUDE.search(item.get('作品', '').replace('\n', '')))
+    """出さない作品か（ガンダム系・子ども向け）。news.json で "子ども向け": true にした作品もここで外れる"""
+    name = item.get('作品', '').replace('\n', '')
+    return bool(EXCLUDE.search(name) or KIDS.search(name) or item.get('子ども向け'))
 
 
 def key(name):
@@ -293,7 +298,7 @@ def main():
     data = json.load(open(a.news, encoding='utf-8'))
     for i in data['ニュース']:
         if excluded(i):
-            print('外しました（ガンダム系は出さない）: %s' % i['作品'].replace('\n', ''))
+            print('外しました（ガンダム系・子ども向けは出さない）: %s' % i['作品'].replace('\n', ''))
     items = [i for i in data['ニュース'] if not excluded(i)]
     y, m, dd = data['日付'].split('-')
     date_label = '%d/%d' % (int(m), int(dd))
