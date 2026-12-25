@@ -27,14 +27,25 @@ SLOTS = ['07:30', '12:15', '19:00', '21:00', '18:00', '08:30', '22:00', '17:00',
 SUMMARY_SLOT = '22:30'
 # 「アニメ好きの1人」の話しかけ。1日4本（2026年12月24日に2本→4本）。news.json の並びの順に、上の時刻から埋める
 TALK_SLOTS = ['12:30', '21:30', '18:30', '08:00']
-TALK_AD_SLOTS = ('12:30', '18:30', '21:30')   # DMM TVの案内の返信を付ける時刻。1日3回（2026年12月25日の本人の指示。前は2回）
-# 話しかけに、自分の返信として付けるDMM TVの案内（2026年12月23日の本人の指示）。本文には宣伝を入れない。
+# 話しかけに、自分の返信として付けるDMM TVの案内（2026年12月23日の本人の指示。12/25から1日3回）。本文には宣伝を入れない。
 # 固定投稿のリンクは35日で2回しか押されなかったので、ブログへ直接つなぐ。threads_talk＝話しかけから来た人を数える印
 # 数字は公式の申込ページで確かめたもの（11/18）。やめるときは 設定.json の「話しかけに案内」を false にする
-TALK_REPLY = '''新作アニメの見放題作品数が3年連続1位のDMM TV
+# 時刻ごとに文を変える（12/25に本人が決めた。同じ文が3回並ぶと宣伝っぽいのと、どの文が押されるか比べるため）。印も分ける
+_LINK = 'https://manga31500.com/dmmtv-pro/?ref=%s'
+TALK_REPLY = {
+    '12:30': '''新作アニメの見放題作品数が3年連続1位のDMM TV
 初めてなら14日間無料で、期間中にやめればお金はかかりません
 登録のやり方はここ(ad)
-https://manga31500.com/dmmtv-pro/?ref=threads_talk'''
+''' + _LINK % 'threads_talk',
+    '18:30': '''気になったアニメ、DMM TVで探してみてほしい
+Webからの登録で月550円、初めてなら14日間無料
+登録のやり方はここ(ad)
+''' + _LINK % 'threads_talk_yugata',
+    '21:30': '''今夜から一気見したい人へ
+DMM TVは初めてなら14日間無料。期間中にやめれば0円です
+登録のやり方はここ(ad)
+''' + _LINK % 'threads_talk_yoru',
+}
 KEEP_DAYS = 14          # README に並べる日数
 
 
@@ -119,8 +130,8 @@ def cmd_reserve(date):
         if eid in have:
             continue
         entry = {'id': eid, 'time': '%s %s' % (date, slot), 'title': '%s: %s' % ('話しかけ' if p['作品'] == '話しかけ' else 'ニュース', p['作品'] if p['作品'] != '話しかけ' else p['本文'].split('\n')[0][:20]), 'text': p['本文']}
-        if p['作品'] == '話しかけ' and slot in TALK_AD_SLOTS and settings().get('話しかけに案内'):
-            entry['reply'] = TALK_REPLY
+        if p['作品'] == '話しかけ' and slot in TALK_REPLY and settings().get('話しかけに案内'):
+            entry['reply'] = TALK_REPLY[slot]
         if p.get('画像'):
             dst = 'images/%s.jpg' % eid
             im = Image.open(os.path.join(HERE, p['画像'])).convert('RGB')
