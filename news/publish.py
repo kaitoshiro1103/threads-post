@@ -48,6 +48,10 @@ DMM TVは初めてなら14日間無料。期間中にやめれば0円です
 }
 # リンクの印（ref）は1本ごとに変える（threads_talk_月日_時刻）。どの投稿から押されたかが1本ずつ分かる
 LINK = 'https://manga31500.com/dmmtv-pro/?ref=threads_talk_%s_%s'
+# 1日の合計は「設定.json の 1日の本数」（10本。2026年12月26日の本人の指示「毎日10本は出すように」）。
+# ニュースが少ない日は、足りない分を話しかけで埋める。5本目からの話しかけは下の時刻（ほかの話しかけと離れた所から）に出し、案内は付けない
+DAY_N = 10
+TALK_EXTRA = ['15:00', '10:30', '17:00', '13:30', '09:30', '22:00', '11:30']
 KEEP_DAYS = 14          # README に並べる日数
 
 
@@ -61,6 +65,11 @@ def load(path, default):
 
 def settings():
     return load(os.path.join(HERE, '設定.json'), {'投稿する': False})
+
+
+def talk_need(news, summary):
+    """今日書く話しかけの本数。news＝1本ずつ出すニュースの数、summary＝まとめを出すか"""
+    return max(len(TALK_DEFAULT['時刻']), settings().get('1日の本数', DAY_N) - news - (1 if summary else 0))
 
 
 def talk():
@@ -88,17 +97,23 @@ def plan(date):
     news = [p for p in posts if p['作品'] not in ('まとめ', '話しかけ')][:len(SLOTS)]
     summary = [p for p in posts if p['作品'] == 'まとめ']
     slots = talk()['時刻']
-    talks = [p for p in posts if p['作品'] == '話しかけ'][:len(slots)]
+    talks = [p for p in posts if p['作品'] == '話しかけ']
     now = datetime.datetime.now(JST) + datetime.timedelta(minutes=10)
     free = [s for s in SLOTS if datetime.datetime.strptime('%s %s' % (date, s), '%Y-%m-%d %H:%M').replace(tzinfo=JST) > now]
     out = []
     for p, slot in zip(news, free):
         out.append((slot, p))
-    if summary and summary[0].get('件数', len(news)) >= 3:
+    singles = len(out)
+    matome = bool(summary) and summary[0].get('件数', len(news)) >= 3
+    if matome:
         out.append((SUMMARY_SLOT, summary[0]))
-    for p, slot in zip(talks, slots):
-        if datetime.datetime.strptime('%s %s' % (date, slot), '%Y-%m-%d %H:%M').replace(tzinfo=JST) > now:
-            out.append((slot, p))
+    talks = talks[:talk_need(singles, matome)]
+    ok = lambda s: datetime.datetime.strptime('%s %s' % (date, s), '%Y-%m-%d %H:%M').replace(tzinfo=JST) > now
+    first = list(zip(talks, slots))
+    out += [(slot, p) for p, slot in first if ok(slot)]
+    rest = [p for p, slot in first if not ok(slot)] + talks[len(slots):]      # 5本目から先と、時刻を過ぎてしまった分
+    used = {s for s, _ in out}
+    out += list(zip([s for s in TALK_EXTRA if s not in used and ok(s)], rest))
     return sorted(out, key=lambda x: x[0])
 
 
@@ -149,12 +164,13 @@ def cmd_reserve(date):
         return 0
     queue = load(os.path.join(ROOT, 'queue.json'), [])
     have = {e['id'] for e in queue}
+    said = {e['text'] for e in queue if e['time'].startswith(date)}      # 同じ日に2回動かしても、同じ文を2度入れない
     os.makedirs(os.path.join(ROOT, 'images'), exist_ok=True)
     added = 0
     ad = talk()['案内']
     for slot, p in sched:
         eid = 'news-%s-%s' % (date.replace('-', ''), slot.replace(':', ''))
-        if eid in have:
+        if eid in have or p['本文'] in said:
             continue
         entry = {'id': eid, 'time': '%s %s' % (date, slot), 'title': '%s: %s' % ('話しかけ' if p['作品'] == '話しかけ' else 'ニュース', p['作品'] if p['作品'] != '話しかけ' else p['本文'].split('\n')[0][:20]), 'text': p['本文']}
         if p['作品'] == '話しかけ':

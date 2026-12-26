@@ -33,6 +33,8 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
+import publish                        # 話しかけの本数の決まり（talk_need）を同じにするため
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 W, H = 1080, 1920
 TOP_SAFE, BOTTOM_SAFE = 230, 1710     # Instagramの画面で隠れる所（上＝名前の行／下＝メッセージ欄）をよける
@@ -76,7 +78,7 @@ def recent(news_path, date):
 
 
 TALK_TYPES = ('おすすめ募集', '思い出')           # 話しかけの型。2択は25本出して最高498だったのでやめた（2026年12月23日の本人の指示）
-TALK_N = 4                                       # 1日の本数（2026年12月24日に2本→4本）
+# 話しかけの本数は publish.talk_need() が決める: いつもは4本、ニュースが少ない日は合計10本になるまで増やす（2026年12月26日の本人の指示）
 SINGLE_MAX = 6                                   # ニュースを1本ずつ出すのは多くてこの本数。超えた分は「まとめ」だけ
 TALK_DAYS = 30                                   # この日数のうちに出した問いは、くり返さない
 TALK_NEAR = 0.72                                 # 1行目がこれ以上似ていたら、同じ問いとみなす
@@ -341,8 +343,10 @@ def main():
     warn += ['%s: Threadsの本文が500字を超えています' % post['作品'] for post in posts if len(post['本文']) > 500]
     warn += ['%s: 問いかけがありません（Threadsは問いかけで終える）' % i['作品'].replace('\n', '') for i in singles if not i.get('問いかけ')]
     warn += ['%s: ひとことがありません（Threadsは1人の声から始める）' % i['作品'].replace('\n', '') for i in singles if not i.get('ひとこと')]
-    if len(talks) != TALK_N:
-        warn.append('話しかけの投稿が%d本です（毎日%d本）' % (len(talks), TALK_N))
+    need = publish.talk_need(len(singles), len(items) >= 3)
+    if len(talks) != need:
+        warn.append('話しかけが%d本です。今日は%d本書く（ニュース%d本＋まとめ%d本＋話しかけ%d本。1日10本にするため）'
+                    % (len(talks), need, len(singles), 1 if len(items) >= 3 else 0, need))
     warn += talk_warnings(talks, recent_talks(a.news, data['日付']))
     for t in talks:
         if 'http' in t['本文'] or '#' in t['本文']:
