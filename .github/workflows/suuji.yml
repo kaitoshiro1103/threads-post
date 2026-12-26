@@ -1,0 +1,32 @@
+name: suuji
+# 投稿の表示と、リンクのクリックを読んで news/seiseki/日付.json に書く（news/数字.py）。
+# 毎週日曜の夜、クラウドの担当が news/seiseki/request.txt を送ってくると動く。GitHubのタイマーは何時間も遅れるので使わない
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [news/seiseki/request.txt]
+permissions:
+  contents: write
+concurrency:
+  group: suuji
+  cancel-in-progress: false
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: read
+        run: python3 news/数字.py
+        env:
+          THREADS_TOKEN: ${{ secrets.THREADS_TOKEN }}
+      - name: save
+        run: |
+          git config user.name "threads-post-bot"
+          git config user.email "threads-post-bot@users.noreply.github.com"
+          git add news/seiseki
+          git diff --cached --quiet && exit 0
+          git commit -m "数字"
+          for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
+          exit 1

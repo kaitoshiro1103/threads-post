@@ -11,7 +11,7 @@ publish.py — できたニュースを「見せる」「予約する」
 import datetime
 import json
 import os
-import shutil
+import re
 import sys
 import unicodedata
 import urllib.parse
@@ -25,27 +25,29 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 # 出す時刻。ニュースは大事な順に並んでいるので、人が多い時刻から先に埋める。20時は1作品紹介の時刻なので使わない
 SLOTS = ['07:30', '12:15', '19:00', '21:00', '18:00', '08:30', '22:00', '17:00', '11:30', '13:30', '09:30', '15:00', '10:30']
 SUMMARY_SLOT = '22:30'
-# 「アニメ好きの1人」の話しかけ。1日4本（2026年12月24日に2本→4本）。news.json の並びの順に、上の時刻から埋める
-TALK_SLOTS = ['12:30', '21:30', '18:30', '08:00']
-# 話しかけに、自分の返信として付けるDMM TVの案内（2026年12月23日の本人の指示。12/25から1日3回）。本文には宣伝を入れない。
-# 固定投稿のリンクは35日で2回しか押されなかったので、ブログへ直接つなぐ。threads_talk＝話しかけから来た人を数える印
-# 数字は公式の申込ページで確かめたもの（11/18）。やめるときは 設定.json の「話しかけに案内」を false にする
-# 時刻ごとに文を変える（12/25に本人が決めた。同じ文が3回並ぶと宣伝っぽいのと、どの文が押されるか比べるため）。印も分ける
-_LINK = 'https://manga31500.com/dmmtv-pro/?ref=%s'
-TALK_REPLY = {
-    '12:30': '''新作アニメの見放題作品数が3年連続1位のDMM TV
+# 「アニメ好きの1人」の話しかけ。1日4本（2026年12月24日に2本→4本）。news.json の並びの順に、下の時刻から埋める。
+# 話しかけには、自分の返信としてDMM TVの案内を付ける（2026年12月23日の本人の指示。12/26から4本とも）。本文には宣伝を入れない。
+# 時刻と、どの時刻にどの文を付けるかは 話しかけ.json に書いてあり、毎週日曜の振り返り（振り返り手順.md）で変わる。
+# 文そのものはここだけ。本人がOKした文だけを入れる。数字は公式の申込ページで確かめたもの（11/18）
+# 全部やめるときは 設定.json の「話しかけに案内」を false にする
+TALK_DEFAULT = {'時刻': ['12:30', '21:30', '18:30', '08:00'],
+                '案内': {'12:30': '3年連続1位', '21:30': '今夜から一気見', '18:30': '探してみてほしい', '08:00': '探してみてほしい'}}
+REPLY = {
+    '3年連続1位': '''新作アニメの見放題作品数が3年連続1位のDMM TV
 初めてなら14日間無料で、期間中にやめればお金はかかりません
 登録のやり方はここ(ad)
-''' + _LINK % 'threads_talk_hiru',   # 12/25までは threads_talk。Threadsが古い絵を覚えていたので名前を替えた
-    '18:30': '''気になったアニメ、DMM TVで探してみてほしい
+''',
+    '探してみてほしい': '''気になったアニメ、DMM TVで探してみてほしい
 Webからの登録で月550円、初めてなら14日間無料
 登録のやり方はここ(ad)
-''' + _LINK % 'threads_talk_yugata',
-    '21:30': '''今夜から一気見したい人へ
+''',
+    '今夜から一気見': '''今夜から一気見したい人へ
 DMM TVは初めてなら14日間無料。期間中にやめれば0円です
 登録のやり方はここ(ad)
-''' + _LINK % 'threads_talk_yoru',
+''',
 }
+# リンクの印（ref）は1本ごとに変える（threads_talk_月日_時刻）。どの投稿から押されたかが1本ずつ分かる
+LINK = 'https://manga31500.com/dmmtv-pro/?ref=threads_talk_%s_%s'
 KEEP_DAYS = 14          # README に並べる日数
 
 
@@ -61,12 +63,32 @@ def settings():
     return load(os.path.join(HERE, '設定.json'), {'投稿する': False})
 
 
+def talk():
+    """話しかけの時刻と、付ける案内（話しかけ.json）。おかしな所があれば、いつもの形（TALK_DEFAULT）に戻す"""
+    d = load(os.path.join(HERE, '話しかけ.json'), TALK_DEFAULT)
+    times, ad = d.get('時刻'), d.get('案内')
+    bad = []
+    if not isinstance(times, list) or len(times) != 4 or len(set(map(str, times))) != 4:
+        bad.append('時刻はちがうものを4つ')
+    elif not all(re.fullmatch(r'\d\d:[0-5]\d', str(t)) and '07:45' <= t <= '23:15' for t in times):
+        bad.append('時刻は 07:45〜23:15 の間')
+    elif set(times) & set(SLOTS + [SUMMARY_SLOT, '20:00']):
+        bad.append('ニュース・まとめ・1作品紹介と同じ時刻は使えない')
+    if not isinstance(ad, dict) or not all(v is None or v in REPLY for v in ad.values()):
+        bad.append('案内の文は publish.py の REPLY にある名前だけ')
+    if bad:
+        print('▲ 話しかけ.json がおかしいので、いつもの形で入れます: %s' % '／'.join(bad))
+        return TALK_DEFAULT
+    return d
+
+
 def plan(date):
     """その日のThreadsの投稿と時刻。もう過ぎた時刻は、今から10分後以降の空いている時刻へずらす"""
     posts = load(os.path.join(OUT, date, 'threads.json'), [])
     news = [p for p in posts if p['作品'] not in ('まとめ', '話しかけ')][:len(SLOTS)]
     summary = [p for p in posts if p['作品'] == 'まとめ']
-    talks = [p for p in posts if p['作品'] == '話しかけ'][:len(TALK_SLOTS)]
+    slots = talk()['時刻']
+    talks = [p for p in posts if p['作品'] == '話しかけ'][:len(slots)]
     now = datetime.datetime.now(JST) + datetime.timedelta(minutes=10)
     free = [s for s in SLOTS if datetime.datetime.strptime('%s %s' % (date, s), '%Y-%m-%d %H:%M').replace(tzinfo=JST) > now]
     out = []
@@ -74,7 +96,7 @@ def plan(date):
         out.append((slot, p))
     if summary and summary[0].get('件数', len(news)) >= 3:
         out.append((SUMMARY_SLOT, summary[0]))
-    for p, slot in zip(talks, TALK_SLOTS):
+    for p, slot in zip(talks, slots):
         if datetime.datetime.strptime('%s %s' % (date, slot), '%Y-%m-%d %H:%M').replace(tzinfo=JST) > now:
             out.append((slot, p))
     return sorted(out, key=lambda x: x[0])
@@ -85,6 +107,10 @@ def cmd_show(date):
     live = settings().get('投稿する')
     lines = ['# 今日のアニメニュース', '',
              'Threadsへの自動投稿: **%s**' % ('している' if live else 'していない（お試し中。ここで中身を見るだけ）'), '']
+    box = os.path.join(HERE, 'seiseki')
+    looks = sorted(f for f in (os.listdir(box) if os.path.isdir(box) else []) if f.startswith('review_'))
+    if looks:
+        lines += ['[日曜の振り返り（%s）](seiseki/%s)' % (looks[-1][7:-3], looks[-1]), '']
     for d in days:
         folder = os.path.join(OUT, d)
         stories = sorted(f for f in os.listdir(folder) if f.startswith('story_'))
@@ -125,13 +151,18 @@ def cmd_reserve(date):
     have = {e['id'] for e in queue}
     os.makedirs(os.path.join(ROOT, 'images'), exist_ok=True)
     added = 0
+    ad = talk()['案内']
     for slot, p in sched:
         eid = 'news-%s-%s' % (date.replace('-', ''), slot.replace(':', ''))
         if eid in have:
             continue
         entry = {'id': eid, 'time': '%s %s' % (date, slot), 'title': '%s: %s' % ('話しかけ' if p['作品'] == '話しかけ' else 'ニュース', p['作品'] if p['作品'] != '話しかけ' else p['本文'].split('\n')[0][:20]), 'text': p['本文']}
-        if p['作品'] == '話しかけ' and slot in TALK_REPLY and settings().get('話しかけに案内'):
-            entry['reply'] = TALK_REPLY[slot]
+        if p['作品'] == '話しかけ':
+            entry['型'] = p.get('ランク')
+            name = ad.get(slot)
+            if name and settings().get('話しかけに案内'):
+                entry['案内'] = name                # どの文を付けたか（振り返りで比べる）
+                entry['reply'] = REPLY[name] + LINK % (date[5:].replace('-', ''), slot.replace(':', ''))
         if p.get('画像'):
             dst = 'images/%s.jpg' % eid
             im = Image.open(os.path.join(HERE, p['画像'])).convert('RGB')
