@@ -31,7 +31,8 @@ SUMMARY_SLOT = '22:30'
 # 文そのものはここだけ。本人がOKした文だけを入れる。数字は公式の申込ページで確かめたもの（11/18）
 # 全部やめるときは 設定.json の「話しかけに案内」を false にする
 TALK_DEFAULT = {'時刻': ['12:30', '21:30', '18:30', '08:00'],
-                '案内': {'12:30': '3年連続1位', '21:30': '今夜から一気見', '18:30': '探してみてほしい', '08:00': '探してみてほしい'}}
+                '案内': {'12:30': '3年連続1位', '21:30': '今夜から一気見', '18:30': '探してみてほしい', '08:00': '探してみてほしい'},
+                '5本目からの案内': ['探してみてほしい', '3年連続1位']}      # 2026年12月27日の本人の指示「付ける」。順に使い回す。[] なら付けない
 REPLY = {
     '3年連続1位': '''新作アニメの見放題作品数が3年連続1位のDMM TV
 初めてなら14日間無料で、期間中にやめればお金はかかりません
@@ -129,10 +130,22 @@ def talk():
         bad.append('ニュース・まとめ・1作品紹介と同じ時刻は使えない')
     if not isinstance(ad, dict) or not all(v is None or v in REPLY for v in ad.values()):
         bad.append('案内の文は publish.py の REPLY にある名前だけ')
+    d.setdefault('5本目からの案内', TALK_DEFAULT['5本目からの案内'])
+    if not isinstance(d['5本目からの案内'], list) or not all(v in REPLY for v in d['5本目からの案内']):
+        bad.append('「5本目からの案内」は REPLY にある名前を並べる（付けないときは []）')
     if bad:
         print('▲ 話しかけ.json がおかしいので、いつもの形で入れます: %s' % '／'.join(bad))
         return TALK_DEFAULT
     return d
+
+
+def talk_ad(slot):
+    """その時刻の話しかけに付ける案内の名前。5本目から（決まった4つの時刻のほか）は「5本目からの案内」を順に使う"""
+    d = talk()
+    more = d['5本目からの案内']
+    if slot in d['時刻'] or slot not in TALK_EXTRA:
+        return d['案内'].get(slot)
+    return more[TALK_EXTRA.index(slot) % len(more)] if more else None
 
 
 def plan(date):
@@ -217,7 +230,6 @@ def cmd_reserve(date):
     said = {e['text'] for e in queue if e['time'].startswith(date)}      # 同じ日に2回動かしても、同じ文を2度入れない
     os.makedirs(os.path.join(ROOT, 'images'), exist_ok=True)
     added = 0
-    ad = talk()['案内']
     for slot, p in sched:
         eid = 'news-%s-%s' % (date.replace('-', ''), slot.replace(':', ''))
         if eid in have or p['本文'] in said:
@@ -225,7 +237,7 @@ def cmd_reserve(date):
         entry = {'id': eid, 'time': '%s %s' % (date, slot), 'title': '%s: %s' % ('話しかけ' if p['作品'] == '話しかけ' else 'ニュース', p['作品'] if p['作品'] != '話しかけ' else p['本文'].split('\n')[0][:20]), 'text': p['本文']}
         if p['作品'] == '話しかけ':
             entry['型'] = p.get('ランク')
-            name = ad.get(slot)
+            name = talk_ad(slot)
             said_by = REPLY.get(name)
             if p.get('ランク') == WINTER and winter(date):
                 name, said_by = winter_reply(date, p['本文'])
