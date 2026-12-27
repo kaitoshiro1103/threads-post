@@ -2,10 +2,13 @@
 """
 ふり返り.py — seiseki/日付.json を、読める表にする（計算はここでだけする。手で足し算しない）
 
-    python3 ふり返り.py 2026-12-27        # 表を出して seiseki/table_日付.md にも書く
+    python3 ふり返り.py 2026-12-27
+      画面に出る表            … 振り返りを考える担当が読む（列が多い）
+      seiseki/table_日付.md   … 本人がスマホで読む（列の多い表は使わない。2026年12月28日の本人の指示「スマホでも見やすいように」）
 
 目的は「DMM TVのリンクのクリックを増やす」だけ。見る順は クリック → 案内の表示 → 話しかけの表示。
 """
+import html
 import json
 import os
 import re
@@ -61,6 +64,74 @@ def ours(c):
     pin = sum(v for k, v in c.items() if k.startswith('threads_pin'))
     page = sum(v for k, v in c.items() if k not in ('そのほかのサイト', 'ブログのほかのページ'))
     return talk, pin, page - talk - pin, page
+
+
+def num(x):
+    return '—' if x is None else format(x, ',') if isinstance(x, int) else str(x)
+
+
+def talk_block(r, head=''):
+    """話しかけ1本ぶん。スマホで上から読める形（表にしない）"""
+    if not r['印']:
+        ad = '案内なし'
+    elif r['クリック'] is None:
+        ad = '案内は%s回見られた' % num(r.get('案内の表示'))
+    else:
+        ad = '案内は%s回見られて、クリック%s回' % (num(r.get('案内の表示')), num(r['クリック']))
+    text = '<br>'.join(html.escape(x) for x in r['本文'].split('\n') if x.strip())
+    day, clock = r['時刻'][5:].split(' ')
+    return ['%s**%s回**　%s %s' % (head, num(r.get('表示')), day.replace('-', '/'), clock), '> ' + text, '>', '> 返信%s・%s' % (num(r.get('返信')), ad), '']
+
+
+def fold(title, lines):
+    """押すと開く所"""
+    return ['<details><summary><b>%s</b></summary>' % title, ''] + lines + ['', '</details>', '']
+
+
+def phone(day, d, wk, talk, ad, c, known, both, news, lost):
+    """本人がスマホで読むページ。列は3つまで。大事な物を上に、細かい物は押すと開く所に"""
+    s = lambda rs, k: sum(r.get(k) or 0 for r in rs)
+    a, b = '今週', '先週'
+    span = '%s〜%s' % tuple(x[5:].replace('-', '/') for x in d[a])
+    none = {n: [r for r in talk[n] if not r['印']] for n in wk}
+    rows = [('**リンクのクリック**', lambda n: '**%s**' % num(c[n][3])), ('案内が見られた', lambda n: num(s(ad[n], '案内の表示'))),
+            ('クリック率', lambda n: rate(c[n][0], s(ad[n], '案内の表示'))), ('話しかけの本数', lambda n: num(len(talk[n]))),
+            ('案内ありの投稿', lambda n: num(s(ad[n], '表示'))), ('案内なしの投稿', lambda n: num(s(none[n], '表示'))),
+            ('ふつうの1本', lambda n: num(mid([r.get('表示') for r in talk[n]]))),
+            ('ニュースの1本', lambda n: num(mid([r.get('表示') for r in wk[n] if not r['題'].startswith('話しかけ')])))]
+    L = ['### 今週の数字　%s' % span, '', '[← まとめにもどる](review_%s.md)' % day, '', '| | 今週 | 先週 |', '|---|--:|--:|']
+    L += ['| %s | %s | %s |' % (k, f(a), f(b)) for k, f in rows]
+    L += ['', '単位は「見られた回数」です（クリック・率・本数のほか）。', '', 'クリックの中身: 話しかけの案内 %s・固定投稿 %s・ほか %s' % tuple(num(x) for x in c[a][:3]), '']
+    top = sorted(talk[a], key=lambda r: -(r.get('表示') or 0))
+    if len(top) > 6:
+        L += ['### よく見られた話しかけ', '']
+        for i, r in enumerate(top[:3], 1):
+            L += talk_block(r, '%d位　' % i)
+        L += ['### 見られなかった話しかけ', '', '日曜に出したばかりの投稿は、まだ少なく出ます。', '']
+        for r in top[-3:][::-1]:
+            L += talk_block(r)
+    L += ['### くわしく見る（押すと開きます）', '']
+    L += fold('話しかけ 全部（%d本）' % len(top), sum((talk_block(r) for r in top), []))
+    t = ['ふつうの1本＝多い順に並べたときの真ん中の数。今週と先週の合計です。', '', '| 時刻 | 本数 | ふつうの1本 |', '|---|--:|--:|']
+    for k in sorted({r['時刻'][11:] for r in both}):
+        v = [r.get('表示') or 0 for r in both if r['時刻'][11:] == k]
+        t.append('| %s | %d | %s |' % (k, len(v), num(mid(v))))
+    L += fold('何時に出すと見られるか', t)
+    g = ['1本ずつクリックが分かる投稿（12/27から）を、全部ためた数です。いま%d本・クリック%d回。' % (len(known), s(known, 'クリック')), '']
+    if s(known, 'クリック') < ENOUGH:
+        g += ['**クリックがまだ%d回より少ないので、どれが良いかは決めません。**' % ENOUGH, '']
+    for title, key in (('案内の文', lambda r: r.get('案内の文')), ('時刻', lambda r: r['時刻'][11:]), ('話しかけの型', lambda r: r['型'])):
+        g += ['**%sごと**' % title, '']
+        for k in sorted({key(r) or '—' for r in known}):
+            x = [r for r in known if (key(r) or '—') == k]
+            g.append('- %s（%d本）<br>案内は%s回見られて、クリック%s回' % (k, len(x), num(s(x, '案内の表示')), num(s(x, 'クリック'))))
+        g.append('')
+    L += fold('案内ごとのクリック', g)
+    L += fold('よく見られたニュース', ['- %s回　%s<br>%s' % (num(r.get('表示')), r['時刻'][5:].replace('-', '/'), html.escape(r['題'].replace('ニュース: ', ''))) for r in news[:5]])
+    L += fold('言葉の意味', ['- **話しかけ**: 「〇〇なアニメってある？」と聞く投稿', '- **案内**: 話しかけの下に自分で付ける、DMM TVのリンクつきの返信',
+                        '- **見られた回数（表示）**: 画面に出た回数', '- **案内ありの投稿**: 案内を付けた話しかけが見られた回数の合計', '- **ふつうの1本**: 多い順に並べたときの真ん中の数。飛び抜けた1本に引っぱられない', '- **クリック率**: 案内を見た回数のうち、リンクが押された割合', '- **—**: 数字がない'])
+    L += ['数字を読んだ時刻: %s' % d['読んだ時刻'] + ('　読めなかった投稿: %d本' % len(lost) if lost else '')]
+    return '\n'.join(L) + '\n'
 
 
 def main():
@@ -126,7 +197,7 @@ def main():
         L += ['', '読めなかった投稿: %d本' % len(lost)]
     text = '\n'.join(L) + '\n'
     with open(os.path.join(BOX, 'table_%s.md' % day), 'w', encoding='utf-8') as f:
-        f.write(text)
+        f.write(phone(day, d, wk, talk, ad, c, known, both, news, lost))
     print(text)
     return 0
 
