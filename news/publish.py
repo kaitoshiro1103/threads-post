@@ -45,7 +45,24 @@ Webからの登録で月550円、初めてなら14日間無料
 DMM TVは初めてなら14日間無料。期間中にやめれば0円です
 登録のやり方はここ(ad)
 ''',
+    # 冬アニメの話しかけに付ける文（2026年12月27日。本人「リンクはリプ欄に載せたい」）。どちらを付けるかは日付で決まる（冬アニメ.json の「案内」）
+    # 前の期の見放題は12/26にDMM TVの検索で、冬の配信は公式サイトで確かめた
+    '冬の前に見直したい': '''続きが始まる前に見直したい人へ
+ワンパンマン、シャンフロ、SAKAMOTO DAYSの前の期は、DMM TVで見放題です
+初めてなら14日間無料。期間中にやめれば0円です
+登録のやり方はここ(ad)
+''',
+    '冬アニメをどこで見る': '''冬アニメをどこで見るか迷ってる人へ
+ワンパンマンの続きもシャンフロ3期も、DMM TVで見れます
+初めてなら14日間無料。期間中にやめれば0円です
+登録のやり方はここ(ad)
+''',
 }
+WINTER_TAIL = '''
+初めてなら14日間無料。期間中にやめれば0円です
+登録のやり方はここ(ad)
+'''
+WINTER = '冬アニメ'         # 話しかけの型の名前。期間・本数・時刻・作品の表は 冬アニメ.json
 # リンクの印（ref）は1本ごとに変える（threads_talk_月日_時刻）。どの投稿から押されたかが1本ずつ分かる
 LINK = 'https://manga31500.com/dmmtv-pro/?ref=threads_talk_%s_%s'
 # 1日の合計は「設定.json の 1日の本数」（10本。2026年12月26日の本人の指示「毎日10本は出すように」）。
@@ -65,6 +82,33 @@ def load(path, default):
 
 def settings():
     return load(os.path.join(HERE, '設定.json'), {'投稿する': False})
+
+
+def winter(date):
+    """その日が冬アニメの期間なら 冬アニメ.json の中身、ちがえば None"""
+    d = load(os.path.join(HERE, '冬アニメ.json'), None)
+    return d if d and d['期間'][0] <= date <= d['期間'][1] else None
+
+
+def winter_one(date):
+    """その日の18:30に出す「1作品だけ」の投稿（冬アニメ.json の「1作品」）。無い日は None"""
+    return ((winter(date) or {}).get('1作品') or {}).get(date)
+
+
+def is_one(date, text):
+    one = winter_one(date)
+    return bool(one) and one['本文'].strip() == text.strip()
+
+
+def winter_reply(date, text):
+    """冬アニメの話しかけに付ける (名前, 文)。1作品だけの投稿なら同じ作品の文、ほかは日付で変わる文。
+    投稿とリプ欄を同じ作品にそろえるのは、2026年12月27日に本人が出した手本（X @newbickle2023）から"""
+    w = winter(date)
+    if is_one(date, text):
+        name = winter_one(date)['作品']
+        return '冬・' + name, w['見放題'][name] + WINTER_TAIL
+    name = next((name for last, name in w['案内'] if date <= last and name in REPLY), None)
+    return name, REPLY.get(name)
 
 
 def talk_need(news, summary):
@@ -107,7 +151,13 @@ def plan(date):
     matome = bool(summary) and summary[0].get('件数', len(news)) >= 3
     if matome:
         out.append((SUMMARY_SLOT, summary[0]))
-    talks = talks[:talk_need(singles, matome)]
+    w = winter(date)
+    win = [p for p in talks if p.get('ランク') == WINTER][:w['本数']] if w else []
+    win.sort(key=lambda p: not is_one(date, p['本文']))      # 1作品だけの投稿を先に（18:30に入る）
+    talks = (win + [p for p in talks if p not in win])[:talk_need(singles, matome)]
+    if win:                                          # 冬アニメは決まった時刻に。ほかの話しかけは残りの時刻に順に入れる
+        mine = ([s for s in w['時刻'] if s in slots] + [s for s in slots if s not in w['時刻']])[:len(win)]
+        slots = mine + [s for s in slots if s not in mine]
     ok = lambda s: datetime.datetime.strptime('%s %s' % (date, s), '%Y-%m-%d %H:%M').replace(tzinfo=JST) > now
     first = list(zip(talks, slots))
     out += [(slot, p) for p, slot in first if ok(slot)]
@@ -176,9 +226,12 @@ def cmd_reserve(date):
         if p['作品'] == '話しかけ':
             entry['型'] = p.get('ランク')
             name = ad.get(slot)
+            said_by = REPLY.get(name)
+            if p.get('ランク') == WINTER and winter(date):
+                name, said_by = winter_reply(date, p['本文'])
             if name and settings().get('話しかけに案内'):
                 entry['案内'] = name                # どの文を付けたか（振り返りで比べる）
-                entry['reply'] = REPLY[name] + LINK % (date[5:].replace('-', ''), slot.replace(':', ''))
+                entry['reply'] = said_by + LINK % (date[5:].replace('-', ''), slot.replace(':', ''))
         if p.get('画像'):
             dst = 'images/%s.jpg' % eid
             im = Image.open(os.path.join(HERE, p['画像'])).convert('RGB')

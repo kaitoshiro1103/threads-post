@@ -77,7 +77,7 @@ def recent(news_path, date):
     return seen
 
 
-TALK_TYPES = ('おすすめ募集', '思い出')           # 話しかけの型。2択は25本出して最高498だったのでやめた（2026年12月23日の本人の指示）
+TALK_TYPES = ('おすすめ募集', '思い出', publish.WINTER)           # 話しかけの型。2択は25本出して最高498だったのでやめた（2026年12月23日の本人の指示）
 # 話しかけの本数は publish.talk_need() が決める: いつもは4本、ニュースが少ない日は合計10本になるまで増やす（2026年12月26日の本人の指示）
 SINGLE_MAX = 6                                   # ニュースを1本ずつ出すのは多くてこの本数。超えた分は「まとめ」だけ
 TALK_DAYS = 30                                   # この日数のうちに出した問いは、くり返さない
@@ -112,6 +112,30 @@ def talk_warnings(talks, old):
         if near[0] >= TALK_NEAR:
             warn.append('話しかけが %s の問いと同じです。別の問いに直す: 「%s」←→「%s」' % (near[1], first, near[2]))
         seen.append(('同じ日', first))
+    return warn
+
+
+def winter_warnings(talks, date):
+    """冬アニメの話しかけの点検: 本数・本文に宣伝が無いか・作品と日付が 冬アニメ.json の表のとおりか"""
+    w, warn = publish.winter(date), []
+    mine = [t for t in talks if t.get('型') == publish.WINTER]
+    if not w:
+        return ['冬アニメの期間ではないので、型「冬アニメ」は使わない'] if mine else []
+    if len(mine) != w['本数']:
+        warn.append('型「冬アニメ」の話しかけが%d本です。今日は%d本書く（話しかけ全体の本数の中に入れる）' % (len(mine), w['本数']))
+    one = publish.winter_one(date)
+    if one and not any(publish.is_one(date, t['本文']) for t in mine):
+        warn.append('今日の「1作品だけ」の投稿が入っていません。冬アニメ.json の「1作品」の %s の本文を、字のまま写す: %s' % (date, one['本文'].replace('\n', '／')))
+    table = {(x['日'], x['名']) for x in w['作品']}
+    for t in mine:
+        for word in ('DMM', '無料', '配信', '見放題', 'http'):
+            if word in t['本文']:
+                warn.append('冬アニメの本文に「%s」が入っています。宣伝とリンクはリプ欄だけ' % word)
+        for line in t['本文'].split('\n'):
+            if line.startswith('・'):
+                m = re.fullmatch(r'・(\d+/\d+) (.+)', line.strip())
+                if not m or (m.group(1), m.group(2)) not in table:
+                    warn.append('冬アニメの一覧の行が 冬アニメ.json の表とちがいます（日付と名前をそのまま写す）: %s' % line)
     return warn
 
 
@@ -348,6 +372,7 @@ def main():
         warn.append('話しかけが%d本です。今日は%d本書く（ニュース%d本＋まとめ%d本＋話しかけ%d本。1日10本にするため）'
                     % (len(talks), need, len(singles), 1 if len(items) >= 3 else 0, need))
     warn += talk_warnings(talks, recent_talks(a.news, data['日付']))
+    warn += winter_warnings(talks, data['日付'])
     for t in talks:
         if 'http' in t['本文'] or '#' in t['本文']:
             warn.append('話しかけにリンクか＃が入っています: %s' % t['本文'][:20])
