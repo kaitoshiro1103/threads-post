@@ -66,6 +66,7 @@ WINTER_TAIL = '''
 WINTER = '冬アニメ'         # 話しかけの型の名前。期間・本数・時刻・作品の表は 冬アニメ.json
 # リンクの印（ref）は1本ごとに変える（threads_talk_月日_時刻）。どの投稿から押されたかが1本ずつ分かる
 LINK = 'https://manga31500.com/dmmtv-pro/?ref=threads_talk_%s_%s'
+# 冬アニメの2本だけは、冬アニメのページ（冬アニメ.json の「ページ」）へ。印 ref は必ずリンクのいちばん最後に置く（数字.py がそこを読む）
 # 1日の合計は「設定.json の 1日の本数」（10本。2026年12月26日の本人の指示「毎日10本は出すように」）。
 # ニュースが少ない日は、足りない分を話しかけで埋める。5本目からの話しかけは下の時刻（ほかの話しかけと離れた所から）に出し、案内は付けない
 DAY_N = 10
@@ -110,6 +111,16 @@ def winter_reply(date, text):
         return '冬・' + name, w['見放題'][name] + WINTER_TAIL
     name = next((name for last, name in w['案内'] if date <= last and name in REPLY), None)
     return name, REPLY.get(name)
+
+
+def talk_link(date, slot, text='', winter_talk=False):
+    """案内の最後に付けるリンク。冬アニメの話しかけは冬アニメのページへ（1作品の投稿なら、その作品が最初に出る印 anime= を付ける）"""
+    ref = LINK % (date[5:].replace('-', ''), slot.replace(':', ''))
+    page = (winter(date) or {}).get('ページ') if winter_talk else None
+    if not page:
+        return ref
+    mark = page['印'].get(winter_one(date)['作品']) if is_one(date, text) else None
+    return page['アドレス'] + '?' + ('anime=%s&' % mark if mark else '') + ref.split('?')[1]
 
 
 def talk_need(news, summary):
@@ -239,11 +250,12 @@ def cmd_reserve(date):
             entry['型'] = p.get('ランク')
             name = talk_ad(slot)
             said_by = REPLY.get(name)
-            if p.get('ランク') == WINTER and winter(date):
+            cold = p.get('ランク') == WINTER and bool(winter(date))
+            if cold:
                 name, said_by = winter_reply(date, p['本文'])
             if name and settings().get('話しかけに案内'):
                 entry['案内'] = name                # どの文を付けたか（振り返りで比べる）
-                entry['reply'] = said_by + LINK % (date[5:].replace('-', ''), slot.replace(':', ''))
+                entry['reply'] = said_by + talk_link(date, slot, p['本文'], cold)
         if p.get('画像'):
             dst = 'images/%s.jpg' % eid
             im = Image.open(os.path.join(HERE, p['画像'])).convert('RGB')
