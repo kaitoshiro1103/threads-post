@@ -8,6 +8,7 @@
 
 目的は「DMM TVのリンクのクリックを増やす」だけ。見る順は クリック → 案内の表示 → 話しかけの表示。
 """
+import datetime
 import html
 import json
 import os
@@ -18,6 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOX = os.path.join(HERE, 'seiseki')
 ONE = re.compile(r'threads_talk_\d{4}_\d{4}')   # 1本ごとの印（12/27から）
+GREW = 500                       # 「伸びた」の目安（publish.py の「あとからの表示」と同じ数。あとからの案内は、これをこえてから付く）
 ENOUGH = 20                      # 文どうしを比べてよいクリックの数（これより少なければ、差は偶然かもしれない）
 
 
@@ -72,6 +74,17 @@ def num(x):
     return '—' if x is None else format(x, ',') if isinstance(x, int) else str(x)
 
 
+def compare(all_):
+    """案内を「最初から」付けた話しかけと、「あとから」（はじめは案内なし。伸びたら付ける）の比べ。12/31から。冬アニメは入れない。
+    出してから1日たっていない投稿は、まだ数が少ないので入れない"""
+    out = {}
+    for k in ('最初から', 'あとから'):
+        g = [r for r in all_ if r.get('付け方') == k and r.get('_日') and r.get('表示') is not None]
+        out[k] = {'本数': len(g), 'ふつうの1本': mid([r['表示'] for r in g]), '伸びた': sum(r['表示'] >= GREW for r in g),
+                  '付いた': sum(bool(r['印']) for r in g), '案内の表示': sum(r.get('案内の表示') or 0 for r in g), 'クリック': sum(r.get('クリック') or 0 for r in g)}
+    return out
+
+
 def talk_block(r, head=''):
     """話しかけ1本ぶん。スマホで上から読める形（表にしない）"""
     if not r['印']:
@@ -80,6 +93,8 @@ def talk_block(r, head=''):
         ad = '案内は%s回見られた' % num(r.get('案内の表示'))
     else:
         ad = '案内は%s回見られて、クリック%s回' % (num(r.get('案内の表示')), num(r['クリック']))
+    if r.get('あとから付けた'):
+        ad += '（%s回見られてから付けた）' % num(r.get('その時の表示'))
     text = '<br>'.join(html.escape(x) for x in r['本文'].split('\n') if x.strip())
     day, clock = r['時刻'][5:].split(' ')
     return ['%s**%s回**　%s %s' % (head, num(r.get('表示')), day.replace('-', '/'), clock), '> ' + text, '>', '> 返信%s・%s' % (num(r.get('返信')), ad), '']
@@ -90,7 +105,7 @@ def fold(title, lines):
     return ['<details><summary><b>%s</b></summary>' % title, ''] + lines + ['', '</details>', '']
 
 
-def phone(day, d, wk, talk, ad, c, known, both, news, lost):
+def phone(day, d, wk, talk, ad, c, known, both, news, lost, cmp_):
     """本人がスマホで読むページ。列は3つまで。大事な物を上に、細かい物は押すと開く所に"""
     s = lambda rs, k: sum(r.get(k) or 0 for r in rs)
     a, b = '今週', '先週'
@@ -104,6 +119,13 @@ def phone(day, d, wk, talk, ad, c, known, both, news, lost):
     L = ['### 今週の数字　%s' % span, '', '[← まとめにもどる](review_%s.md)' % day, '', '| | 今週 | 先週 |', '|---|--:|--:|']
     L += ['| %s | %s | %s |' % (k, f(a), f(b)) for k, f in rows]
     L += ['', '単位は「見られた回数」です（クリック・率・本数のほか）。', '', 'クリックの中身: 話しかけの案内 %s・固定投稿 %s・ほか %s' % tuple(num(x) for x in c[a][:3]), '']
+    if any(v['本数'] for v in cmp_.values()):
+        x, y = cmp_['最初から'], cmp_['あとから']
+        L += ['### 案内はいつ付けるのがいい？', '', '12/31から試しています。「あとから」は、案内なしで出して、%d回をこえたら付ける形です。' % GREW, '',
+              '| | 最初から | あとから |', '|---|--:|--:|']
+        L += ['| %s | %s | %s |' % (t, num(x[k]), num(y[k])) for t, k in (('本数', '本数'), ('ふつうの1本', 'ふつうの1本'), ('%d回をこえた' % GREW, '伸びた'),
+                                                                 ('案内が見られた', '案内の表示'), ('クリック', 'クリック'))]
+        L += ['', '出して1日たった投稿だけ。冬アニメは入れていません。', '']
     top = sorted(talk[a], key=lambda r: -(r.get('表示') or 0))
     if len(top) > 6:
         L += ['### よく見られた話しかけ', '']
@@ -165,10 +187,16 @@ def main():
     all_ = {}
     for fn in sorted(os.listdir(BOX)):
         if fn.endswith('.json') and fn[:-5] <= day:
-            for r in one(load(fn[:-5]))['投稿']:
+            x = one(load(fn[:-5]))
+            for r in x['投稿']:
                 if r['題'].startswith('話しかけ'):
+                    r['_読'] = x['読んだ時刻']
                     all_[r['id']] = r
     known = [r for r in all_.values() if r['クリック'] is not None]
+
+    for r in all_.values():                      # 出してから1日たった投稿か（いちばん新しく読んだ時刻で見る）
+        r['_日'] = (datetime.datetime.strptime(r['_読'], '%Y-%m-%d %H:%M') - datetime.datetime.strptime(r['時刻'], '%Y-%m-%d %H:%M')).total_seconds() >= 86400
+    cmp_ = compare(all_.values())
 
     def group(title, key, rows):
         L.extend(['', title, '', '| | 本数 | 話しかけの表示（真ん中） | 案内の表示 | クリック | クリック率 |', '|---|---|---|---|---|---|'])
@@ -194,12 +222,17 @@ def main():
             r.get('案内の表示', '—'), '—' if r['クリック'] is None else r['クリック'], r['本文'].replace('\n', ' ／ ')))
     news = sorted((r for r in wk['今週'] if not r['題'].startswith('話しかけ')), key=lambda r: -(r.get('表示') or 0))
     L += ['', '## 7. 今週のニュースで、よく見られた5本', ''] + ['- %s　%s（表示 %s）' % (r['時刻'][5:], r['題'], r.get('表示', '—')) for r in news[:5]]
+    if any(v['本数'] for v in cmp_.values()):
+        L += ['', '## 8. 案内の付け方くらべ（12/31からの分を全部ためた数。出して1日たった投稿だけ・冬アニメは入れない）', '',
+              '| | 本数 | 話しかけの表示（真ん中） | %d回をこえた本数 | 案内が付いた本数 | 案内の表示 | クリック | クリック率 |' % GREW, '|---|---|---|---|---|---|---|---|']
+        L += ['| %s | %d | %d | %d | %d | %d | %d | %s |' % (k, v['本数'], v['ふつうの1本'], v['伸びた'], v['付いた'], v['案内の表示'], v['クリック'], rate(v['クリック'], v['案内の表示'])) for k, v in cmp_.items()]
+        L += ['', '見られ方の比べは「%d回をこえた本数」と「真ん中」で見る（あとからの案内は%d回をこえてから付くので、こえたかどうかには影響しない）' % (GREW, GREW)]
     lost = [r for r in d['投稿'] if '読めなかった' in r]
     if lost:
         L += ['', '読めなかった投稿: %d本' % len(lost)]
     text = '\n'.join(L) + '\n'
     with open(os.path.join(BOX, 'table_%s.md' % day), 'w', encoding='utf-8') as f:
-        f.write(phone(day, d, wk, talk, ad, c, known, both, news, lost))
+        f.write(phone(day, d, wk, talk, ad, c, known, both, news, lost, cmp_))
     print(text)
     return 0
 

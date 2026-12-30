@@ -7,6 +7,7 @@ post.py — 予約した投稿を、時刻が来たら Threads に出す（GitHu
 
 1件の流れ: 画像つきの投稿を出す → その投稿にリプ（リンク。画像も付けられる）を付ける。
 途中で失敗しても、次の回に「続きから」やり直す（同じ投稿を2回出さない）。
+案内なしで出した話しかけが伸びたら、あとから案内を付ける（late_reply.py。待っている間と、出したあとに見る）。
 
 公式の説明: https://developers.facebook.com/docs/threads/posts/
 """
@@ -31,6 +32,7 @@ WAIT = 30             # 入れ物を作ってから公開するまで待つ秒�
 # そこで、動いたときに「あと少しで時刻が来る予約」があれば、その時刻まで中で待ってから出す。
 # 待てるのは1回の実行につき5時間半まで（GitHubの1回の上限が6時間のため）
 WAIT_MAX_MIN = 330
+LATE_EVERY = 600      # 待っている間、伸びた投稿がないかを見る間かく（秒）
 WAIT_FOR_DUE = os.environ.get('WAIT_FOR_DUE') == '1'
 TOKEN = os.environ.get('THREADS_TOKEN', '')
 DRY = os.environ.get('DRY_RUN') == '1'
@@ -132,9 +134,28 @@ def pending_times():
     return out
 
 
+def late_check():
+    """伸びた話しかけに、あとから案内を付ける。記録を書きかえた本数を返す。ここで何が起きても、投稿は止めない"""
+    try:
+        import late_reply
+        return late_reply.run(sys.modules[__name__])
+    except Exception as ex:
+        print('✕ あとからの案内を見られませんでした（%s）' % type(ex).__name__)
+        return 0
+
+
+def ask_again(retry=False):
+    """このあと5時間半以内にまだ予約があるなら、もう1回動かしてもらう（workflow が見る印）"""
+    soon = [t for t in pending_times()
+            if t - datetime.datetime.now(JST) < datetime.timedelta(minutes=WAIT_MAX_MIN)]
+    if (soon or retry) and os.environ.get('GITHUB_OUTPUT'):
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+            f.write('again=1\n')
+
+
 def wait_for_due():
     """時刻が来た予約があればすぐ戻る。5時間半以内に来る予約があれば、その時刻まで待つ"""
-    start = time.time()
+    start, looked = time.time(), 0
     while True:
         pull()
         now = datetime.datetime.now(JST)
@@ -145,6 +166,10 @@ def wait_for_due():
         gap = (min(times) - now).total_seconds()
         if gap > left:
             return
+        if gap > 180 and time.time() - looked >= LATE_EVERY:      # 投稿の時刻が近いときは見ない（遅れないように）
+            looked = time.time()
+            if late_check():
+                return            # すぐ記録を送るために、この回はここで終わる（main が、もう1回動かす印を付ける）
         print('次の予約（%s）まで待ちます' % min(times).strftime('%m/%d %H:%M'), flush=True)
         time.sleep(min(300, max(gap, 1)))     # 5分ごとに予約を見直す
 
@@ -171,6 +196,9 @@ def main():
     if not todo:
         save_done(done)
         print('出す予約はありません（%s）' % now.strftime('%m/%d %H:%M'))
+        if not DRY:
+            late_check()
+            ask_again()
         return 0
     if DRY:
         for e in todo:
@@ -208,14 +236,10 @@ def main():
                 d['skipped'] = '5回失敗したのでやめました'
             print('✕ 失敗 %s: %s' % (e['id'], d['error']))
         save_done(done)
-    # このあと5時間半以内にまだ予約があるなら、もう1回動かしてもらう（workflow が見る印）
-    soon = [t for t in pending_times()
-            if t - datetime.datetime.now(JST) < datetime.timedelta(minutes=WAIT_MAX_MIN)]
+    late_check()
     # 失敗してまだやり直せる予約があるときも、すぐもう1回動かす（次のタイマーを待つと、リプが何時間も付かない）
     retry = [k for k, d in done.items() if d.get('error') and not d.get('skipped') and not d.get('finished')]
-    if (soon or retry) and os.environ.get('GITHUB_OUTPUT'):
-        with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-            f.write('again=1\n')
+    ask_again(bool(retry))
     return 1 if bad else 0
 
 

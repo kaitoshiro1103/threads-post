@@ -32,7 +32,9 @@ SUMMARY_SLOT = '22:30'
 # 全部やめるときは 設定.json の「話しかけに案内」を false にする
 TALK_DEFAULT = {'時刻': ['12:30', '21:30', '18:30', '08:00'],
                 '案内': {'12:30': '3年連続1位', '21:30': '今夜から一気見', '18:30': '探してみてほしい', '08:00': '探してみてほしい'},
-                '5本目からの案内': ['探してみてほしい', '3年連続1位']}      # 2026年12月27日の本人の指示「付ける」。順に使い回す。[] なら付けない
+                '5本目からの案内': ['探してみてほしい', '3年連続1位'],      # 2026年12月27日の本人の指示「付ける」。順に使い回す。[] なら付けない
+                '半分はあとから': True, 'あとからの表示': 500}      # 2026年12月30日の本人の指示「試す」。下の late_slots()
+MIN_AD = 3              # 最初から案内を付ける話しかけは、1日にいちばん少なくて3本（本人「リンク付きを毎日3回は出したい」）
 REPLY = {
     '3年連続1位': '''新作アニメの見放題作品数が3年連続1位のDMM TV
 初めてなら14日間無料で、期間中にやめればお金はかかりません
@@ -68,7 +70,7 @@ WINTER = '冬アニメ'         # 話しかけの型の名前。期間・本数�
 LINK = 'https://manga31500.com/dmmtv-pro/?ref=threads_talk_%s_%s'
 # 冬アニメの2本だけは、冬アニメのページ（冬アニメ.json の「ページ」）へ。印 ref は必ずリンクのいちばん最後に置く（数字.py がそこを読む）
 # 1日の合計は「設定.json の 1日の本数」（10本。2026年12月26日の本人の指示「毎日10本は出すように」）。
-# ニュースが少ない日は、足りない分を話しかけで埋める。5本目からの話しかけは下の時刻（ほかの話しかけと離れた所から）に出し、案内は付けない
+# ニュースが少ない日は、足りない分を話しかけで埋める。5本目からの話しかけは下の時刻（ほかの話しかけと離れた所から）に出す
 DAY_N = 10
 TALK_EXTRA = ['15:00', '10:30', '17:00', '13:30', '09:30', '22:00', '11:30']
 KEEP_DAYS = 14          # README に並べる日数
@@ -144,6 +146,12 @@ def talk():
     d.setdefault('5本目からの案内', TALK_DEFAULT['5本目からの案内'])
     if not isinstance(d['5本目からの案内'], list) or not all(v in REPLY for v in d['5本目からの案内']):
         bad.append('「5本目からの案内」は REPLY にある名前を並べる（付けないときは []）')
+    for k in ('半分はあとから', 'あとからの表示'):
+        d.setdefault(k, TALK_DEFAULT[k])
+    if not isinstance(d['半分はあとから'], bool):
+        bad.append('「半分はあとから」は true か false')
+    if isinstance(d['あとからの表示'], bool) or not isinstance(d['あとからの表示'], int) or not 100 <= d['あとからの表示'] <= 5000:
+        bad.append('「あとからの表示」は 100〜5000 の数')
     if bad:
         print('▲ 話しかけ.json がおかしいので、いつもの形で入れます: %s' % '／'.join(bad))
         return TALK_DEFAULT
@@ -157,6 +165,22 @@ def talk_ad(slot):
     if slot in d['時刻'] or slot not in TALK_EXTRA:
         return d['案内'].get(slot)
     return more[TALK_EXTRA.index(slot) % len(more)] if more else None
+
+
+def late_slots(date, sched):
+    """案内を最初は付けずに出し、伸びたらあとから付ける話しかけの時刻（2026年12月30日の本人の指示「試す」）。
+    案内のせいで見られなくなっているかを、同じ日どうしで比べるため、1本おきに分ける。日ごとに入れかえるので、どの時刻も両方の形で出る。
+    冬アニメの2本は、リンクを付けるために作った投稿なので、いつも最初から付ける"""
+    if not talk()['半分はあとから']:
+        return set()
+    talks = sorted((s, p.get('ランク') or '') for s, p in sched if p['作品'] == '話しかけ')
+    cold = [s for s, rank in talks if rank == WINTER and winter(date)]
+    mine = [s for s, _ in talks if s not in cold and talk_ad(s)]      # 案内の文が決まっている時刻だけ
+    turn = datetime.date.fromisoformat(date).toordinal()
+    late = [s for i, s in enumerate(mine) if (i + turn) % 2]
+    while late and len(cold) + len(mine) - len(late) < MIN_AD:
+        late.pop()
+    return set(late)
 
 
 def plan(date):
@@ -241,6 +265,7 @@ def cmd_reserve(date):
     said = {e['text'] for e in queue if e['time'].startswith(date)}      # 同じ日に2回動かしても、同じ文を2度入れない
     os.makedirs(os.path.join(ROOT, 'images'), exist_ok=True)
     added = 0
+    later = late_slots(date, sched)
     for slot, p in sched:
         eid = 'news-%s-%s' % (date.replace('-', ''), slot.replace(':', ''))
         if eid in have or p['本文'] in said:
@@ -254,8 +279,15 @@ def cmd_reserve(date):
             if cold:
                 name, said_by = winter_reply(date, p['本文'])
             if name and settings().get('話しかけに案内'):
-                entry['案内'] = name                # どの文を付けたか（振り返りで比べる）
-                entry['reply'] = said_by + talk_link(date, slot, p['本文'], cold)
+                said = said_by + talk_link(date, slot, p['本文'], cold)
+                if slot in later:                   # 案内なしで出す。伸びたら post.py（late_reply.py）があとから付ける
+                    entry['付け方'] = 'あとから'
+                    entry['あとから'] = {'案内': name, 'reply': said, '表示': talk()['あとからの表示']}
+                else:
+                    entry['案内'] = name            # どの文を付けたか（振り返りで比べる）
+                    entry['reply'] = said
+                    if talk()['半分はあとから'] and not cold:
+                        entry['付け方'] = '最初から'
         if p.get('画像'):
             dst = 'images/%s.jpg' % eid
             im = Image.open(os.path.join(HERE, p['画像'])).convert('RGB')

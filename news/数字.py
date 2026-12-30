@@ -87,11 +87,13 @@ def main():
         d = done.get(e['id'], {})
         if not d.get('post_id') or not (first <= e['time'][:10] <= day.isoformat()):
             continue
-        reply = e.get('reply') or ''
+        late = e.get('あとから') if d.get('late_reply_id') else None      # 伸びたので、あとから案内を付けた投稿
+        reply = (late or e).get('reply') or ''
         rows.append({'id': e['id'], '時刻': e['time'], '題': e['title'], '型': e.get('型'),
                      '本文': (e.get('text') or '')[:120], 'url': d.get('url'),
-                     '案内の文': e.get('案内'), '印': reply.split('ref=')[-1].split()[0] if 'ref=' in reply else None,
-                     '_p': d['post_id'], '_r': d.get('reply_id')})
+                     '案内の文': (late or e).get('案内'), '印': reply.split('ref=')[-1].split()[0] if 'ref=' in reply else None,
+                     '付け方': e.get('付け方'), 'あとから付けた': d.get('late_at'), 'その時の表示': d.get('late_views'),
+                     '_p': d['post_id'], '_r': d.get('late_reply_id') if late else d.get('reply_id')})
 
     def read(row):
         try:
